@@ -3,7 +3,6 @@
 # and restrictions contact your company contract manager.
 
 import asyncio
-import logging
 
 from argparse import ArgumentParser
 from logging import Logger
@@ -28,6 +27,8 @@ from accelbyte_grpc_plugin.app import (
 )
 from accelbyte_grpc_plugin.utils import instrument_sdk_http_client
 
+import observability as obs
+
 from service_pb2_grpc import add_ServiceServicer_to_server
 
 from app.services.vivox_service import AsyncVivoxService
@@ -41,7 +42,11 @@ DEFAULT_AB_NAMESPACE: str = "accelbyte"
 DEFAULT_ENABLE_HEALTH_CHECK: bool = True
 DEFAULT_ENABLE_PROMETHEUS: bool = True
 DEFAULT_ENABLE_REFLECTION: bool = True
-DEFAULT_ENABLE_ZIPKIN: bool = True
+
+DEFAULT_SERVICE_NAME: str = "extend-app-vivox-auth"
+DEFAULT_APP_VERSION: str = "dev"
+DEFAULT_LOG_LEVEL: str = "info"
+DEFAULT_LOG_FORMAT: str = "json"
 
 DEFAULT_PLUGIN_GRPC_SERVER_AUTH_ENABLED: bool = False
 
@@ -52,10 +57,31 @@ DEFAULT_PLUGIN_GRPC_SERVER_METRICS_ENABLED: bool = True
 async def main(port: int, **kwargs) -> None:
     env = create_env(**kwargs)
 
-    logger = logging.getLogger("app")
-    logger.setLevel(logging.INFO)
-    logger.addHandler(logging.StreamHandler())
+    # JSON logs on stdout, with trace_id and span_id on every line logged inside a span.
+    obs.init_logging(
+        env.str("LOG_FORMAT", DEFAULT_LOG_FORMAT),
+        env.str("LOG_LEVEL", DEFAULT_LOG_LEVEL),
+    )
+    logger = obs.get_logger("app")
 
+    # service.name is OTEL_SERVICE_NAME verbatim, so every language reports the same name for the
+    # same app. The Extend platform sets it to the app name.
+    service_name = env.str("OTEL_SERVICE_NAME", "").strip() or DEFAULT_SERVICE_NAME
+
+    # Observability never blocks boot: tracing stays disabled until an OTLP endpoint is set.
+    shutdown_tracing = obs.init_tracing(
+        service_name,
+        env.str("APP_VERSION", DEFAULT_APP_VERSION),
+        obs.attributes.APP_TYPE_SERVICE_EXTENSION,
+    )
+    try:
+        await serve(env=env, port=port, service_name=service_name, logger=logger)
+    finally:
+        # Exports the spans still buffered.
+        shutdown_tracing()
+
+
+async def serve(env: Env, port: int, service_name: str, logger: Logger) -> None:
     config = DictConfigRepository(dict(env.dump()))
     token = InMemoryTokenRepository()
     http = HttpxHttpClient()
@@ -97,9 +123,9 @@ async def main(port: int, **kwargs) -> None:
         )
     )
 
-    app = App(port=port, env=env, logger=logger, options=options)
+    app = App(name=service_name, port=port, env=env, logger=logger, options=options)
 
-    logger.info(f"using {get_version(latest=True, full=True)}")
+    logger.info("using %s", get_version(latest=True, full=True))
 
     await app.run()
 
@@ -141,10 +167,6 @@ def create_options(sdk: AccelByteSDK, env: Env, logger: Logger) -> List[AppOptio
             )
 
             options.append(AppOptionGRPCReflection())
-        if env.bool("ZIPKIN", DEFAULT_ENABLE_ZIPKIN):
-            from accelbyte_grpc_plugin.options.zipkin import AppOptionZipkin
-
-            options.append(AppOptionZipkin())
 
     with env.prefixed("PLUGIN_GRPC_SERVER_"):
         with env.prefixed("AUTH_"):

@@ -12,7 +12,6 @@ from logging import Logger
 from random import getrandbits
 from typing import Any, Dict, Optional
 
-from google.protobuf.json_format import MessageToJson
 from grpc import StatusCode
 
 from service_pb2 import (
@@ -166,16 +165,7 @@ class AsyncVivoxService(ServiceServicer):
             token_duration=token_duration,
         )
 
-    # noinspection PyShadowingBuiltins
-    def log_payload(self, format: str, payload: Any) -> None:
-        if not self.logger:
-            return
-        payload_json = MessageToJson(payload, preserving_proto_field_name=True)
-        self.logger.info(format % payload_json)
-
     async def GenerateVivoxToken(self, request: GenerateVivoxTokenRequest, context: Any) -> GenerateVivoxTokenResponse:
-        self.log_payload(f"{self.GenerateVivoxToken.__name__} request: %s", request)
-
         if not request.type:
             await context.abort(StatusCode.INVALID_ARGUMENT, "type not found")
             return  # Never reached, but needed for type checking
@@ -226,11 +216,9 @@ class AsyncVivoxService(ServiceServicer):
             )
             response.uri = t
         else:
-            await context.abort(StatusCode.UNIMPLEMENTED, f"unimplemented type: {request.type}")
+            await context.abort(StatusCode.UNIMPLEMENTED, "unimplemented type")
             return  # Never reached, but needed for type checking
 
         response.accessToken = token.decode(encoding=encoding)
-
-        self.log_payload(f"{self.GenerateVivoxToken.__name__} response: %s", response)
 
         return response
